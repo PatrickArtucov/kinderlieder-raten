@@ -15,13 +15,15 @@ video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:28px;background:#
 #disc i{position:absolute;inset:0;border-radius:50%;background:conic-gradient(#c9a46a44 0 8%,#0000 12% 50%,#c9a46a44 54% 58%,#0000 62%)}
 #disc.on i{animation:t 3s linear infinite}@keyframes t{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){#disc.on i{animation:none}}
 #msg{border:2px solid #c9a46a;border-radius:14px;padding:12px;margin-top:16px}
+.s{font-size:16px;margin:20px 0 4px}
 </style></head><body><main>
 <section id="setup" hidden><h1>Einmal einrichten</h1><ol>
 <li>Auf <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> mit deinem Spotify-Konto anmelden und „Create app“ wählen. Name beliebig, bei der API „Web API“ ankreuzen.</li>
 <li>Als Redirect URI genau das eintragen:<code id="uri"></code></li><li>Die Client ID kopieren und hier einfügen:</li></ol>
 <input id="cid" aria-label="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Client ID"><button id="save">Mit Spotify verbinden</button></section>
 <section id="login" hidden><h1>Lieder-Raten</h1><p>Zum Abspielen brauchst du Spotify Premium.</p><button id="go">Mit Spotify verbinden</button><button class="alt" id="reset">Client ID ändern</button></section>
-<section id="home" hidden><h1>Wer singt was?</h1><p>Karte scannen, zuhören, Lied und Sänger raten.</p><button id="scan">Karte scannen</button><button class="alt" id="dev">Lautsprecher wählen</button><div id="devs"></div><button class="alt" id="out">Abmelden</button></section>
+<section id="home" hidden><h1>Wer singt was?</h1><p>Karte scannen, zuhören, Lied und Sänger raten.</p><button id="scan">Karte scannen</button><button class="alt" id="dev">Lautsprecher wählen</button><button class="alt" id="out">Abmelden</button></section>
+<section id="box" hidden><h1>Wo soll die Musik laufen?</h1><p id="hint" aria-live="polite">Suche Lautsprecher …</p><div id="devs"></div><p class="s">Box fehlt? Öffne Spotify und spiele dort kurz ein Lied auf der Box an. Sie erscheint dann hier von selbst. Bluetooth- oder AirPlay-Box: mit dem Handy verbinden und hier das Handy wählen.</p><a class="btn alt" href="https://open.spotify.com/" target="_blank" rel="noopener">Spotify öffnen</a><button class="alt" id="back">Zurück</button></section>
 <section id="cam" hidden><h1>QR-Code ins Bild halten</h1><video id="v" playsinline muted></video><button class="alt" id="cancel">Abbrechen</button></section>
 <section id="play" hidden><div id="disc"><i></i></div><h1 id="title" aria-live="polite"></h1><button id="reveal">Auflösen</button><div class="row"><button class="alt" id="pause">Pause</button><button class="alt" id="again">Von vorn</button></div><button id="next">Nächste Karte</button></section>
 <div id="msg" role="alert" hidden><span id="mt"></span><a class="btn" id="open" href="https://open.spotify.com/" target="_blank" rel="noopener" hidden>Spotify öffnen</a><button id="retry" hidden>Noch mal versuchen</button></div>
@@ -33,7 +35,8 @@ const $=i=>document.getElementById(i),S=localStorage,URI=location.origin+locatio
 let stream=null,cur=null,playing=false,run=0;
 const show=n=>{for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==n;msg('')};
 const msg=(t,dev)=>{$('mt').textContent=t;$('msg').hidden=!t;$('open').hidden=$('retry').hidden=!dev};
-const start=()=>show(S.refresh?'home':S.cid?'login':'setup');
+const start=()=>{$('dev').textContent=S.devname?'Lautsprecher: '+S.devname:'Lautsprecher wählen';show(S.refresh?'home':S.cid?'login':'setup')};
+const wait=ms=>new Promise(f=>setTimeout(f,ms));
 const rand=()=>{const a=crypto.getRandomValues(new Uint8Array(48));return b64(a)};
 const b64=a=>btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
 
@@ -53,10 +56,13 @@ async function api(method,path,body){
   if(!r.ok){const e=Error('Spotify meldet Fehler '+r.status+'.');e.status=r.status;throw e}
   const t=await r.text();try{return JSON.parse(t)}catch{return null}
 }
+const devices=async()=>(await api('GET','/me/player/devices'))?.devices||[];
+const usable=x=>x.id&&!x.is_restricted;
 async function device(){
-  const d=((await api('GET','/me/player/devices'))?.devices||[]).filter(x=>x.id&&!x.is_restricted);
-  return d.find(x=>x.id===S.device)||d.find(x=>x.is_active)||d.find(x=>x.type==='Smartphone')||d[0];
+  const d=(await devices()).filter(usable);
+  return d.find(x=>x.id===S.device)||d.find(x=>x.name===S.devname)||d.find(x=>x.is_active)||d.find(x=>x.type==='Smartphone')||d[0];
 }
+const move=id=>api('PUT','/me/player',{device_ids:[id],play:false});
 const NODEV='Spotify ist noch nicht bereit. Öffne die Spotify-App, spiele kurz irgendein Lied an und komm hierher zurück.';
 function fail(e){
   if(!S.refresh){start();msg(e.message);return}
@@ -70,8 +76,11 @@ async function play(id){
   cur=id;show('play');state(false);$('title').textContent='Lied startet …';$('reveal').hidden=false;
   try{
     const d=await device();if(!d){$('title').textContent='Gleich geht’s los';return msg(NODEV,true)}
-    await api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:['spotify:track:'+id],position_ms:0});
-    if(cur!==id)return;state(true);if(!$('reveal').hidden)$('title').textContent='Wer singt was?';
+    const go=()=>api('PUT','/me/player/play?device_id='+encodeURIComponent(d.id),{uris:['spotify:track:'+id],position_ms:0});
+    try{await go()}catch(e){if(e.status!==404&&!(e.status>=500))throw e;await move(d.id);await wait(900);await go()}
+    if(cur!==id)return;state(true);
+    if(S.devname&&d.id!==S.device&&d.name!==S.devname)msg('„'+S.devname+'“ ist gerade nicht erreichbar. Das Lied läuft über „'+d.name+'“.');
+    if(!$('reveal').hidden)$('title').textContent='Wer singt was?';
   }catch(e){$('title').textContent='Gleich geht’s los';fail(e)}
 }
 function stopCam(){run++;stream?.getTracks().forEach(t=>t.stop());stream=null;$('v').srcObject=null}
@@ -97,13 +106,34 @@ async function scan(){
 $('uri').textContent=URI;
 $('save').onclick=()=>{const c=$('cid').value.trim();if(!/^[0-9a-f]{32}$/i.test(c))return msg('Die Client ID hat 32 Zeichen (Ziffern und a bis f).');S.cid=c;login()};
 $('go').onclick=login;$('reset').onclick=()=>{S.removeItem('cid');start()};
-$('out').onclick=()=>{for(const k of['refresh','access','expires','device'])S.removeItem(k);start()};
+$('out').onclick=()=>{for(const k of['refresh','access','expires','device','devname'])S.removeItem(k);start()};
 $('scan').onclick=$('next').onclick=scan;$('cancel').onclick=()=>{stopCam();start()};
-$('again').onclick=()=>play(cur);$('retry').onclick=()=>{msg('');if(!$('play').hidden)play(cur);else $('dev').click()};
+$('again').onclick=()=>play(cur);$('retry').onclick=()=>{msg('');if(!$('play').hidden)play(cur);else boxes()};
 $('pause').onclick=async()=>{try{if(playing)await api('PUT','/me/player/pause');else await api('PUT','/me/player/play');state(!playing)}catch(e){fail(e)}};
 $('reveal').onclick=async()=>{const id=cur;$('reveal').hidden=true;let t;try{const j=await api('GET','/tracks/'+id);t=j.name.replace(/ [\[(]feat\..*| - (From|aus) .*/i,'')+' – '+j.artists.slice(0,2).map(a=>a.name).join(', ')}catch{t='Schau auf die Kartenrückseite'}if(cur===id)$('title').textContent=t};
-$('dev').onclick=async()=>{msg('');$('devs').replaceChildren();try{const d=((await api('GET','/me/player/devices'))?.devices||[]).filter(x=>x.id&&!x.is_restricted);if(!d.length)return msg(NODEV,true);
-  for(const x of d){const b=document.createElement('button');b.textContent=(x.id===S.device?'✓ ':'')+x.name;b.onclick=()=>{S.device=x.id;$('devs').replaceChildren()};$('devs').append(b)}}catch(e){fail(e)}};
+$('dev').onclick=()=>boxes();$('back').onclick=()=>start();
+let boxRun=0;
+async function pick(x,b){
+  b.textContent='Schalte um …';
+  try{await move(x.id)}catch(e){if(e.status!==404){boxes();return fail(e)}}
+  S.device=x.id;S.devname=x.name;start();msg('Die Musik läuft jetzt über „'+x.name+'“.');
+}
+async function boxes(){
+  show('box');$('devs').replaceChildren();$('hint').textContent='Suche Lautsprecher …';
+  const me=++boxRun;let last='';
+  while(me===boxRun&&!$('box').hidden){
+    let l;try{l=await devices()}catch(e){if(me===boxRun&&!$('box').hidden)fail(e);return}
+    if(me!==boxRun||$('box').hidden)return;
+    const key=JSON.stringify(l.map(x=>[x.id,x.name,x.is_active,x.is_restricted]));
+    if(key!==last){last=key;
+      const ok=l.filter(usable),no=l.filter(x=>!usable(x));
+      $('hint').textContent=ok.length?'Antippen, um umzuschalten.':'Noch kein Lautsprecher gefunden. Ich suche weiter …';
+      $('devs').replaceChildren(...ok.map(x=>{const b=document.createElement('button');b.textContent=x.name+(x.is_active?' (läuft gerade)':'');b.onclick=()=>{boxRun++;pick(x,b)};return b}),
+        ...no.map(x=>{const q=document.createElement('p');q.className='s';q.textContent='„'+x.name+'“ lässt Spotify nur in der eigenen App steuern.';return q}));
+    }
+    await wait(3000);
+  }
+}
 (async()=>{
   const p=new URLSearchParams(location.search);let err='';
   if(p.has('code')||p.has('error')){history.replaceState(null,'',URI);
